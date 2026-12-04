@@ -393,7 +393,11 @@ end
 
 -- Icons and counts share pixel-sized columns; spaces in a proportional font
 -- cannot keep separate rows aligned, especially when counts gain a digit.
-local function AddAchievementColumns(tooltip, summary)
+local function IsReadableTooltipNumber(value)
+    return not (issecretvalue and issecretvalue(value)) and type(value) == "number"
+end
+
+local function PrepareAchievementColumns(tooltip, summary)
     local grid = tooltip.__RatedStatsAchievementGrid
     if not grid then
         grid = CreateFrame("Frame", nil, tooltip)
@@ -401,9 +405,12 @@ local function AddAchievementColumns(tooltip, summary)
         grid.columns = {}
         tooltip.__RatedStatsAchievementGrid = grid
     end
+    grid:Hide()
 
     local _, fontHeight = GameTooltipText:GetFont()
+    if issecretvalue and issecretvalue(fontHeight) then return end
     fontHeight = fontHeight or 12
+    if not IsReadableTooltipNumber(fontHeight) or fontHeight <= 0 then return end
     local iconSize = math.max(16, math.ceil(fontHeight * 1.15))
     local gap, rowGap = 8, 2
     local x, index = 0, 0
@@ -434,7 +441,9 @@ local function AddAchievementColumns(tooltip, summary)
             cell.icons:SetText(icons)
             cell.value:SetWidth(0)
             cell.value:SetText(tostring(summary[col.key] or 0))
-            local width = math.ceil(math.max(iconSize * iconCount, cell.value:GetStringWidth())) + gap
+            local textWidth = cell.value:GetStringWidth()
+            if not IsReadableTooltipNumber(textWidth) then return end
+            local width = math.ceil(math.max(iconSize * iconCount, textWidth)) + gap
             cell.icons:ClearAllPoints()
             cell.icons:SetPoint("TOPLEFT", grid, "TOPLEFT", x, 0)
             cell.icons:SetSize(width, iconSize + rowGap)
@@ -447,15 +456,31 @@ local function AddAchievementColumns(tooltip, summary)
         end
     end
     grid:SetSize(x, iconSize + fontHeight + rowGap * 2)
-    GameTooltip_InsertFrame(tooltip, grid)
+    -- Blizzard's insertion helper also performs arithmetic on frame/line sizes.
+    -- Check those before adding any achievement text, so restricted geometry
+    -- cannot leave a half-built block behind after leaving a PvP instance.
+    local ok, readable = pcall(function()
+        local line = tooltip:GetLeftLine(2)
+        if not line then return false end
+        local spacing = tooltip:GetCustomLineSpacing()
+        if issecretvalue and issecretvalue(spacing) then return false end
+        return (spacing == nil or IsReadableTooltipNumber(spacing))
+            and IsReadableTooltipNumber(line:GetLineHeight())
+            and IsReadableTooltipNumber(grid:GetHeight())
+            and IsReadableTooltipNumber(grid:GetWidth())
+            and IsReadableTooltipNumber(tooltip:GetMinimumWidth())
+            and IsReadableTooltipNumber(tooltip:NumLines())
+    end)
+    if ok and readable then return grid end
 end
 
-local function AddAchievementInfoToTooltip(tooltip, overrideName, overrideRealm)
-    -- Only hook OnHide once per tooltip to avoid stacking thousands of handlers
+local function HookAchievementTooltipCleanup(tooltip)
+    -- Invalidate queued additions as soon as this tooltip is cleared or reused.
     if not tooltip.__RatedStatsOnHideHooked then
         tooltip.__RatedStatsOnHideHooked = true
         local function ClearAchievementTooltip(tip)
             tip.__RatedStatsLast = nil
+            tip.__RatedStatsPendingTooltip = nil
             if tip.__RatedStatsAchievementGrid then
                 tip.__RatedStatsAchievementGrid:Hide()
             end
@@ -463,6 +488,13 @@ local function AddAchievementInfoToTooltip(tooltip, overrideName, overrideRealm)
         tooltip:HookScript("OnHide", ClearAchievementTooltip)
         tooltip:HookScript("OnTooltipCleared", ClearAchievementTooltip)
     end
+end
+
+local function AddAchievementInfoToTooltip(tooltip, overrideName, overrideRealm)
+    -- Keep player achievements off every tooltip while inside instanced PvP.
+    local _, instanceType = IsInInstance()
+    if instanceType == "pvp" or instanceType == "arena" then return end
+    HookAchievementTooltipCleanup(tooltip)
 
     -- Midnight: tooltip:GetUnit() can internally touch secret tooltipData.type and error.
     -- Never let that propagate and kill the UI.
@@ -495,7 +527,6 @@ local function AddAchievementInfoToTooltip(tooltip, overrideName, overrideRealm)
 
     -- Avoid adding twice for same target, but allow refreshes
     if tooltip.__RatedStatsLast == tooltipKey then return end
-    tooltip.__RatedStatsLast = tooltipKey
 
     -- look up our per-char database and bail out if Achiev is off
     local playerKey = UnitName("player") .. "-" .. GetRealmName()
@@ -523,9 +554,6 @@ local function AddAchievementInfoToTooltip(tooltip, overrideName, overrideRealm)
 	local summary = result.summary or {}
 	local highest = result.highest
 
-    tooltip:AddLine("|cffb69e86Rated Stats - Achievements|r")
-    tooltip:AddLine("----------------------------")
-
     local hasAnyHistory = false
     for _, col in ipairs(PvpRankColumns) do
         if not col.hidden then
@@ -535,6 +563,15 @@ local function AddAchievementInfoToTooltip(tooltip, overrideName, overrideRealm)
             end
         end
     end
+
+    local grid
+    if hasAnyHistory then
+        grid = PrepareAchievementColumns(tooltip, summary)
+        if not grid then return end
+    end
+
+    tooltip:AddLine("|cffb69e86Rated Stats - Achievements|r")
+    tooltip:AddLine("----------------------------")
 	
     if highest then
         tooltip:AddLine("|cff00ff00Highest PvP Rank:|r " .. highest)
@@ -542,11 +579,38 @@ local function AddAchievementInfoToTooltip(tooltip, overrideName, overrideRealm)
         tooltip:AddLine("|cffff0000No History / Not Seen in Bracket|r")
     end
 
-    if hasAnyHistory then
-        AddAchievementColumns(tooltip, summary)
+    if grid then
+        GameTooltip_InsertFrame(tooltip, grid)
     end
 
+    tooltip.__RatedStatsLast = tooltipKey
     tooltip:Show()
+end
+
+local function AfterAchievementTooltip(tooltip, callback)
+    HookAchievementTooltipCleanup(tooltip)
+    local request = {}
+    local owner = tooltip:GetOwner()
+    tooltip.__RatedStatsPendingTooltip = request
+    C_Timer.After(0.5, function()
+        if tooltip.__RatedStatsPendingTooltip ~= request then return end
+        tooltip.__RatedStatsPendingTooltip = nil
+        if not tooltip:IsShown() or tooltip:GetOwner() ~= owner then return end
+        callback()
+    end)
+end
+
+local function QueueUnitAchievementTooltip(tooltip, name, realm)
+    AfterAchievementTooltip(tooltip, function()
+        local ok, _, unit = pcall(tooltip.GetUnit, tooltip)
+        if not ok or not SafeUnitIsPlayer(unit) then return end
+        local okName, currentName, currentRealm = pcall(UnitFullName, unit)
+        if not okName then return end
+        if issecretvalue and (issecretvalue(currentName) or issecretvalue(currentRealm)
+            or issecretvalue(name) or issecretvalue(realm)) then return end
+        if currentName ~= name or (currentRealm or GetRealmName()) ~= realm then return end
+        AddAchievementInfoToTooltip(tooltip)
+    end)
 end
 
 -- Export for other Rated Stats modules to reuse the exact same tooltip.
@@ -617,14 +681,8 @@ tooltipWatcher:SetScript("OnEvent", function(_, event)
 			local name, realm = UnitFullName(unit)
 			realm = realm or GetRealmName()
 		
-			-- Target/focus sometimes need a slight delay for text lines to exist
-			local delay = (unit == "target" or unit == "focus") and 0.5 or 0.5
-		
-			C_Timer.After(delay, function()
-				if tooltip:IsShown() and SafeUnitIsPlayer(unit) then
-					AddAchievementInfoToTooltip(tooltip, name, realm)
-				end
-			end)
+            -- Only append if the same player tooltip survives the delay.
+            QueueUnitAchievementTooltip(tooltip, name, realm)
 		end)
 		
 		-- Hook 2: Ensure the player's own tooltip *always* updates cleanly
@@ -692,11 +750,7 @@ tooltipWatcher:SetScript("OnEvent", function(_, event)
                 if unit and SafeUnitIsPlayer(unit) then
 					local name, realm = UnitFullName(unit)
 					realm = realm or GetRealmName()
-					C_Timer.After(0.5, function()
-						if tooltip:IsShown() then
-							AddAchievementInfoToTooltip(tooltip, name, realm)
-						end
-					end)
+                    QueueUnitAchievementTooltip(tooltip, name, realm)
 				end
 			end)
 		end
@@ -708,7 +762,7 @@ tooltipWatcher:SetScript("OnEvent", function(_, event)
                 local realm = GetNormalizedRealmName() or GetRealmName()
 
                 -- Delay to ensure other tooltip extensions (e.g., RaiderIO) have run
-                C_Timer.After(0.5, function()
+                AfterAchievementTooltip(tooltip, function()
                     if tooltip and tooltip:IsShown() then
                         -- Ensure correct anchor if needed
                         if not tooltip:GetOwner() then
@@ -727,7 +781,7 @@ tooltipWatcher:SetScript("OnEvent", function(_, event)
             local mixin = _G.TooltipLFGApplicantMixin
             if type(mixin) == "table" and mixin.SetApplicantMember then
                 hooksecurefunc(mixin, "SetApplicantMember", function(self, applicantID, memberIdx)
-                    C_Timer.After(0.5, function()
+                    AfterAchievementTooltip(self, function()
                         -- Prefer the full name captured from the application event
                         local fullName = recentApplicants[applicantID .. "-" .. memberIdx]
                         if not fullName or fullName == "" then
@@ -925,7 +979,7 @@ do
         realm = (realm or (info and info.leaderRealm) or GetRealmName()):gsub("%s+", "")
 
         -- Let Blizzard/other addons build their lines first, then append ours.
-        C_Timer.After(0.5, function()
+        AfterAchievementTooltip(tooltip, function()
             if tooltip:IsShown() then
                 AddAchievementInfoToTooltip(tooltip, baseName, realm)
             end
