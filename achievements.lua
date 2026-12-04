@@ -266,7 +266,9 @@ local R1Titles = {
     "Obsidian Gladiator", "Draconic Gladiator", "Seasoned Gladiator",
     "Forged Warlord", "Forged Marshal", "Forged Legend", "Forged Gladiator",
     "Prized Warlord", "Prized Marshal", "Prized Legend", "Prized Gladiator",
-    "Astral Warlord", "Astral Marshal", "Astral Legend", "Astral Gladiator"
+    "Astral Warlord", "Astral Marshal", "Astral Legend", "Astral Gladiator",
+    "Galactic Warlord", "Galactic Marshal", "Galactic Legend", "Galactic Gladiator",
+    "Venomous Warlord", "Venomous Marshal", "Venomous Legend", "Venomous Gladiator"
 }
 
 local HeroTitles = {
@@ -334,7 +336,7 @@ local function GetPvpAchievementSummary(entry)
                     end
                 elseif col.r1 then
                     for _, r1 in ipairs(R1Titles) do
-                        if name == r1:lower() then
+                        if name:find(r1:lower(), 1, true) == 1 then
                             summary[col.key] = summary[col.key] + 1
                             if i > highestRankIndex then
                                 highestRank = r1

@@ -777,6 +777,14 @@ async def get_pvp_achievements(session, headers):
         {"type": "prefix", "value": "Astral Marshal:"},
         {"type": "prefix", "value": "Astral Legend:"},
         {"type": "prefix", "value": "Astral Gladiator:"},
+        {"type": "prefix", "value": "Galactic Warlord:"},
+        {"type": "prefix", "value": "Galactic Marshal:"},
+        {"type": "prefix", "value": "Galactic Legend:"},
+        {"type": "prefix", "value": "Galactic Gladiator:"},
+        {"type": "prefix", "value": "Venomous Warlord:"},
+        {"type": "prefix", "value": "Venomous Marshal:"},
+        {"type": "prefix", "value": "Venomous Legend:"},
+        {"type": "prefix", "value": "Venomous Gladiator:"},
     ]
 
     matches = {}
