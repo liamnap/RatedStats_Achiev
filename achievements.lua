@@ -374,12 +374,6 @@ local function GetPvpAchievementSummary(entry)
     return { summary = summary, highest = highestRank, prefix = highestPrefix, label = highestLabel }
 end
 
-local function centerIcon(iconTag, width)
-    local len = 3 -- 3 visual units for the icon
-    local pad = math.max(0, math.floor((width - len) / 2))
-    return string.rep(" ", pad) .. iconTag .. string.rep(" ", width - len - pad)
-end
-
 -- Build a |T...|t tag, optionally tinted via vertex color.
 -- UI_RankedPvP_0X_Small icons are 64x64, so we can use full coords safely. :contentReference[oaicite:3]{index=3}
 local function MakeIconTag(texturePath, size, offsetY, tint)
@@ -397,13 +391,77 @@ local function MakeIconTag(texturePath, size, offsetY, tint)
     return string.format("|T%s:%d:%d:0:%d|t", texturePath, size, size, offsetY)
 end
 
+-- Icons and counts share pixel-sized columns; spaces in a proportional font
+-- cannot keep separate rows aligned, especially when counts gain a digit.
+local function AddAchievementColumns(tooltip, summary)
+    local grid = tooltip.__RatedStatsAchievementGrid
+    if not grid then
+        grid = CreateFrame("Frame", nil, tooltip)
+        grid:EnableMouse(false)
+        grid.columns = {}
+        tooltip.__RatedStatsAchievementGrid = grid
+    end
+
+    local _, fontHeight = GameTooltipText:GetFont()
+    fontHeight = fontHeight or 12
+    local iconSize = math.max(16, math.ceil(fontHeight * 1.15))
+    local gap, rowGap = 8, 2
+    local x, index = 0, 0
+    for _, col in ipairs(PvpRankColumns) do
+        if not col.hidden then
+            index = index + 1
+            local cell = grid.columns[index]
+            if not cell then
+                cell = {
+                    icons = grid:CreateFontString(nil, "ARTWORK", "GameTooltipText"),
+                    value = grid:CreateFontString(nil, "ARTWORK", "GameTooltipText"),
+                }
+                cell.icons:SetJustifyH("CENTER")
+                cell.value:SetJustifyH("CENTER")
+                cell.value:SetTextColor(1, 1, 0)
+                grid.columns[index] = cell
+            end
+
+            local icons, iconCount = "", 1
+            if col.hero and col.icons then
+                iconCount = #col.icons
+                for _, path in ipairs(col.icons) do
+                    icons = icons .. MakeIconTag(path, iconSize, 0)
+                end
+            else
+                icons = MakeIconTag(col.icon or "Interface\\Icons\\inv_misc_questionmark", iconSize, 0, col.tint)
+            end
+            cell.icons:SetText(icons)
+            cell.value:SetWidth(0)
+            cell.value:SetText(tostring(summary[col.key] or 0))
+            local width = math.ceil(math.max(iconSize * iconCount, cell.value:GetStringWidth())) + gap
+            cell.icons:ClearAllPoints()
+            cell.icons:SetPoint("TOPLEFT", grid, "TOPLEFT", x, 0)
+            cell.icons:SetSize(width, iconSize + rowGap)
+            cell.value:ClearAllPoints()
+            cell.value:SetPoint("TOPLEFT", grid, "TOPLEFT", x, -(iconSize + rowGap))
+            cell.value:SetSize(width, fontHeight + rowGap)
+            cell.icons:Show()
+            cell.value:Show()
+            x = x + width
+        end
+    end
+    grid:SetSize(x, iconSize + fontHeight + rowGap * 2)
+    GameTooltip_InsertFrame(tooltip, grid)
+end
+
 local function AddAchievementInfoToTooltip(tooltip, overrideName, overrideRealm)
     -- Only hook OnHide once per tooltip to avoid stacking thousands of handlers
     if not tooltip.__RatedStatsOnHideHooked then
         tooltip.__RatedStatsOnHideHooked = true
-        tooltip:HookScript("OnHide", function(tip)
+        local function ClearAchievementTooltip(tip)
             tip.__RatedStatsLast = nil
-        end)
+            if tip.__RatedStatsAchievementGrid then
+                tip.__RatedStatsAchievementGrid:Hide()
+            end
+        end
+        tooltip:HookScript("OnHide", ClearAchievementTooltip)
+        tooltip:HookScript("OnTooltipCleared", ClearAchievementTooltip)
     end
 
     -- Midnight: tooltip:GetUnit() can internally touch secret tooltipData.type and error.
@@ -484,40 +542,9 @@ local function AddAchievementInfoToTooltip(tooltip, overrideName, overrideRealm)
         tooltip:AddLine("|cffff0000No History / Not Seen in Bracket|r")
     end
 
-	if hasAnyHistory then
-		local iconRow, valueRow = "", ""
-		local iconSize = 16
-		local iconOffsetY = 0
-	
-        for _, col in ipairs(PvpRankColumns) do
-            if not col.hidden then
-                local count = summary[col.key] or 0
-
-                -- Hero: two icons
-                if col.hero and col.icons then
-                    local icons = ""
-                    for _, iconPath in ipairs(col.icons) do
-                        icons = icons .. string.format("|T%s:%d:%d:0:%d|t", iconPath, iconSize, iconSize, iconOffsetY)
-                    end
-                    iconRow  = iconRow  .. centerIcon(icons, 10)
-                    valueRow = valueRow .. centerText(count, 12)
-
-                else
-                    local iconTag = MakeIconTag(
-                        col.icon or "Interface\\Icons\\inv_misc_questionmark",
-                        iconSize,
-                        iconOffsetY,
-                        col.tint
-                    )
-                    iconRow  = iconRow  .. centerIcon(iconTag, 6)
-                    valueRow = valueRow .. centerText(count, 6)
-                end
-			end
-		end
-
-        tooltip:AddLine(iconRow)
-        tooltip:AddLine(valueRow)
-	end
+    if hasAnyHistory then
+        AddAchievementColumns(tooltip, summary)
+    end
 
     tooltip:Show()
 end
