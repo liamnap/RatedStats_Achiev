@@ -1,6 +1,6 @@
 ## Title: RatedStats – Achievements
-## Version: v2.1345-2026-11-01
-## Interface: 110207, 120000, 120001, 120005, 120007, 120100, 120105
+## Version: v2.1456-2026-12-04
+## Interface: 110207, 120000, 120001, 120005, 120007, 120100, 120105, 120107
 ## DefaultState: enabled
 ## LoadOnDemand: 1
 ## RequiredDeps: RatedStats
