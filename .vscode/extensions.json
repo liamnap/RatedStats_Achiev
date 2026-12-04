@@ -1,13 +1,7 @@
 {
-<<<<<<< HEAD
-    "recommendations": [
-        "emeraldwalk.runonsave"
-    ]
-=======
   "recommendations": [
     "emeraldwalk.runonsave",
     "sumneko.lua",
     "ketho.wow-api"
   ]
->>>>>>> dev
 }

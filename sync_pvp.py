@@ -90,7 +90,6 @@ def seed_db_from_lua_paths(paths: list[Path]) -> dict:
         r'\{(?:[^{}]|\{[^{}]*\})*?character\s*=\s*"([^"]+)"(?:[^{}]|\{[^{}]*\})*?\}',
         re.S
     )
-    ach_rx  = re.compile(r'id(\d+)\s*=\s*(\d+),\s*name\1\s*=\s*"([^"]+)"')
     guid_rx = re.compile(r"guid\s*=\s*(\d+)")
     alts_rx = re.compile(r"alts\s*=\s*\{\s*([^}]*)\s*\}")
     for lua_path in paths:
@@ -105,9 +104,10 @@ def seed_db_from_lua_paths(paths: list[Path]) -> dict:
             if not gm:
                 continue
             guid = int(gm.group(1))
-            ach = {int(aid): {"name": name, "ts": None}
-                   for _, aid, name in ach_rx.findall(block)}
-            db_upsert(key, guid, ach)
+            # Exported achievements belong to an inferred alt group, not to
+            # this individual character. Seed identities only; feeding the
+            # union back into char_data fabricates per-character achievements.
+            db_upsert(key, guid, {})
             if "-" in key:
                 n, r = key.split("-", 1)
                 rows[key] = {"id": guid, "name": n, "realm": r}
@@ -777,6 +777,14 @@ async def get_pvp_achievements(session, headers):
         {"type": "prefix", "value": "Astral Marshal:"},
         {"type": "prefix", "value": "Astral Legend:"},
         {"type": "prefix", "value": "Astral Gladiator:"},
+        {"type": "prefix", "value": "Galactic Warlord:"},
+        {"type": "prefix", "value": "Galactic Marshal:"},
+        {"type": "prefix", "value": "Galactic Legend:"},
+        {"type": "prefix", "value": "Galactic Gladiator:"},
+        {"type": "prefix", "value": "Venomous Warlord:"},
+        {"type": "prefix", "value": "Venomous Marshal:"},
+        {"type": "prefix", "value": "Venomous Legend:"},
+        {"type": "prefix", "value": "Venomous Gladiator:"},
     ]
 
     matches = {}
@@ -827,15 +835,22 @@ def db_iter_rows():
     for k, g, j in cur:
         yield k, g, json.loads(j)
 
+def _dated_achievements(ach: dict) -> dict:
+    """Keep API completion evidence, excluding undated legacy Lua seeds."""
+    return {
+        aid: info for aid, info in ach.items()
+        if isinstance(info, dict)
+        and type(info.get("ts")) is int and info["ts"] > 0
+    }
+
+
 def _merge_ach_json(existing_json: str | None, incoming_json: str) -> str:
     """
     Merge two ach_json blobs (both are JSON dicts: aid -> {name, ts}).
-    - Any ID only in incoming is added.
-    - For IDs in both:
-        * Prefer the one with a non-null ts.
-        * If both have ts, prefer the later timestamp.
-    This prevents stale Lua/old shards (ts=None, missing IDs) from
-    overwriting fresher API data.
+    - Undated Lua seed data is not evidence that this character earned an ID.
+    - Any dated ID only in incoming is added.
+    - For dated IDs in both, prefer the later timestamp.
+    This also cleans already-contaminated databases when shards are merged.
     """
     try:
         incoming = json.loads(incoming_json) if incoming_json else {}
@@ -846,6 +861,8 @@ def _merge_ach_json(existing_json: str | None, incoming_json: str) -> str:
     except Exception:
         existing = {}
 
+    incoming = _dated_achievements(incoming)
+    existing = _dated_achievements(existing)
     # Start with existing; layer incoming on top with the rules above.
     merged = dict(existing)
 
@@ -856,28 +873,7 @@ def _merge_ach_json(existing_json: str | None, incoming_json: str) -> str:
             merged[aid_str] = info_new
             continue
 
-        ts_old = info_old.get("ts")
-        ts_new = info_new.get("ts")
-
-        # If new has a real timestamp and old doesn't, take new.
-        if ts_old is None and ts_new is not None:
-            merged[aid_str] = info_new
-            continue
-
-        # If new has no timestamp but old does, keep old.
-        if ts_new is None and ts_old is not None:
-            continue
-
-        # Both None -> arbitrary, but keep existing.
-        if ts_old is None and ts_new is None:
-            continue
-
-        # Both have timestamps: prefer the later one (best effort).
-        try:
-            if int(ts_new) >= int(ts_old):
-                merged[aid_str] = info_new
-        except Exception:
-            # If we can't compare, just favour incoming.
+        if info_new["ts"] >= info_old["ts"]:
             merged[aid_str] = info_new
 
     return json.dumps(merged, separators=(",", ":"))
@@ -1139,7 +1135,7 @@ async def process_characters(characters: dict, leaderboard_keys: set):
     # build fingerprints & alt_map
     fingerprints = {
         k: {
-            (aid, info.get("ts") or 0) for aid, info in ach.items()
+            (aid, info["ts"]) for aid, info in _dated_achievements(ach).items()
         }
         for k, _, ach in db_iter_rows()
     }
@@ -1192,7 +1188,9 @@ async def process_characters(characters: dict, leaderboard_keys: set):
         groups.append(sorted(comp))
 
     # Prepare rows to write
-    rows_map = {k: (g, ach) for k, g, ach in db_iter_rows()}
+    # Also clean existing merged databases on export, so a repair does not
+    # require refetching every character before removing poisoned seed data.
+    rows_map = {k: (g, _dated_achievements(ach)) for k, g, ach in db_iter_rows()}
 
     if MODE == "finalize" and os.getenv("EXPORT_ONLY", "") == "1":
         total_mains = len(groups)                          # one main per group
