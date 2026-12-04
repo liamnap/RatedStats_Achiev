@@ -321,8 +321,15 @@ local function GetPvpAchievementSummary(entry)
         summary[col.key] = 0
     end
 
-    for _, val in pairs(entry) do
-        if type(val) == "string" then
+    -- Region exports union every alt cluster by achievement ID. Count each
+    -- distinct ID once so alts (or repeated generated fields) cannot inflate
+    -- a season's title total.
+    local seenAchievementIds = {}
+    for key, val in pairs(entry) do
+        local index = type(key) == "string" and key:match("^name(%d+)$")
+        local achievementId = index and entry["id" .. index]
+        if type(achievementId) == "number" and not seenAchievementIds[achievementId] and type(val) == "string" then
+            seenAchievementIds[achievementId] = true
             local name = val:lower()
 
             for i, col in ipairs(PvpRankColumns) do
