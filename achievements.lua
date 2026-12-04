@@ -278,11 +278,11 @@ local HeroTitles = {
 }
 
 local PvpRankColumns = {
-    { key = "a",  label = "Combat (1400)",         prefix = "Combatant I:",   icon = "Interface\\PVPFrame\\Icons\\UI_RankedPvP_02_Small.blp" },
+    { key = "a",  label = "Combat (1400)",         prefix = "Combatant I:",   legacyPrefix = "Combatant:", icon = "Interface\\PVPFrame\\Icons\\UI_RankedPvP_02_Small.blp" },
     { key = "b",  label = "Combat (1500)",         prefix = "Combatant II:",  icon = "Interface\\PVPFrame\\Icons\\UI_RankedPvP_02_Small.blp" },
-    { key = "c",  label = "Chall (1600)",          prefix = "Challenger I:",  icon = "Interface\\PVPFrame\\Icons\\UI_RankedPvP_03_Small.blp" },
+    { key = "c",  label = "Chall (1600)",          prefix = "Challenger I:",  legacyPrefix = "Challenger:", icon = "Interface\\PVPFrame\\Icons\\UI_RankedPvP_03_Small.blp" },
     { key = "d",  label = "Chall (1700)",          prefix = "Challenger II:", icon = "Interface\\PVPFrame\\Icons\\UI_RankedPvP_03_Small.blp" },
-    { key = "e",  label = "Rival (1800)",          prefix = "Rival I:",       icon = "Interface\\PVPFrame\\Icons\\UI_RankedPvP_04_Small.blp" },
+    { key = "e",  label = "Rival (1800)",          prefix = "Rival I:",       legacyPrefix = "Rival:", icon = "Interface\\PVPFrame\\Icons\\UI_RankedPvP_04_Small.blp" },
     { key = "f",  label = "Rival (1950)",          prefix = "Rival II:",      icon = "Interface\\PVPFrame\\Icons\\UI_RankedPvP_04_Small.blp" },
     { key = "g",  label = "Duelist (2100)",        prefix = "Duelist:",       icon = "Interface\\PVPFrame\\Icons\\UI_RankedPvP_05_Small.blp" },
     { key = "h1", label = "General (2200)",        prefix = "General",        icon = "Interface\\PvPRankBadges\\PvPRank12.blp", hidden = true },
@@ -335,7 +335,8 @@ local function GetPvpAchievementSummary(entry)
             local name = val:lower()
 
             for i, col in ipairs(PvpRankColumns) do
-                if col.prefix and name:find(col.prefix:lower(), 1, true) then
+                if col.prefix and (name:find(col.prefix:lower(), 1, true)
+                    or (col.legacyPrefix and name:find(col.legacyPrefix:lower(), 1, true) == 1)) then
                     summary[col.key] = summary[col.key] + 1
                     if i > highestRankIndex then
                         highestRank = val  -- ✅ store actual match string
@@ -1635,7 +1636,8 @@ _G.RSTATS_Achiev_GetHighestPvpRank = function(fullName)
     local iconTint
 
     for _, col in ipairs(PvpRankColumns) do
-        if col.prefix and highestLower:find(col.prefix:lower(), 1, true) then
+        if col.prefix and (highestLower:find(col.prefix:lower(), 1, true)
+            or (col.legacyPrefix and highestLower:find(col.legacyPrefix:lower(), 1, true) == 1)) then
             iconPath = col.icon or (col.icons and col.icons[1])
             iconTint = col.tint
             break
