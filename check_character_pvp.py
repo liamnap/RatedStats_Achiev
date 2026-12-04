@@ -369,18 +369,13 @@ def _load_char_rows(conn: sqlite3.Connection) -> dict:
 def _build_tokens(ach: dict[int, dict]) -> set[tuple[int, int]]:
     """
     Build a set of (achievement_id, completed_timestamp) tokens.
-    Only entries with a non-null, integer timestamp are included.
+    Only entries with a positive integer timestamp are included, matching sync.
     """
     tokens: set[tuple[int, int]] = set()
     for aid, info in ach.items():
         ts = info.get("ts")
-        if ts is None:
-            continue
-        try:
-            ts_int = int(ts)
-        except (TypeError, ValueError):
-            continue
-        tokens.add((aid, ts_int))
+        if type(ts) is int and ts > 0:
+            tokens.add((aid, ts))
     return tokens
 
 def load_sqlite_snapshot_for_character(region: str, char_realm: str):

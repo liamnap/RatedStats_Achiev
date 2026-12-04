@@ -325,6 +325,7 @@ local function GetPvpAchievementSummary(entry)
     -- distinct ID once so alts (or repeated generated fields) cannot inflate
     -- a season's title total.
     local seenAchievementIds = {}
+    local seenHeroSeasons = {}
     for key, val in pairs(entry) do
         local index = type(key) == "string" and key:match("^name(%d+)$")
         local achievementId = index and entry["id" .. index]
@@ -356,8 +357,15 @@ local function GetPvpAchievementSummary(entry)
                     end
                 elseif col.hero then
                     for _, hero in ipairs(HeroTitles) do
-                        if name:find(hero:lower(), 1, true) then
-                            summary[col.key] = summary[col.key] + 1
+                        local heroName = hero:lower()
+                        local season = name:match("^" .. heroName .. ":%s*(.+)$")
+                        if name == heroName or season then
+                            -- Faction counterparts have different IDs. The
+                            -- generic title unlock is not another season.
+                            if season and not seenHeroSeasons[season] then
+                                seenHeroSeasons[season] = true
+                                summary[col.key] = summary[col.key] + 1
+                            end
                             if i > highestRankIndex then
                                 highestRank = hero
                                 highestRankIndex = i
