@@ -201,6 +201,7 @@ local function SafeUnitIsPlayer(unit)
     if not unit or type(unit) ~= "string" then return false end
     if issecretvalue and issecretvalue(unit) then return false end
     local ok, res = pcall(UnitIsPlayer, unit)
+    if issecretvalue and issecretvalue(res) then return false end
     return ok and res
 end
 
@@ -522,8 +523,9 @@ local function AddAchievementInfoToTooltip(tooltip, overrideName, overrideRealm)
         name, realm = overrideName, overrideRealm
     end
 
-    if not name or type(name) ~= "string" then return end
-    realm = realm or GetRealmName()
+    if issecretvalue and (issecretvalue(name) or issecretvalue(realm)) then return end
+    if type(name) ~= "string" or name == "" then return end
+    if not realm or realm == "" then realm = GetRealmName() end
 
     local okRealm, normRealm = pcall(NormalizeRealmSlug, realm)
     if not okRealm or not normRealm then return end
@@ -621,6 +623,18 @@ local function QueueUnitAchievementTooltip(tooltip, name, realm)
     end)
 end
 
+local function AddUnitAchievementTooltip(tooltip)
+    local _, instanceType = IsInInstance()
+    if instanceType == "pvp" or instanceType == "arena" then return end
+    if not tooltip then return end
+    local ok, _, unit = pcall(tooltip.GetUnit, tooltip)
+    if not ok or not SafeUnitIsPlayer(unit) then return end
+    -- GetUnit resolves the current tooltip, including world/nameplate units.
+    -- TooltipData has no guaranteed top-level `unit` field. Append during its
+    -- post-call so refreshes cannot repeatedly cancel a half-second timer.
+    AddAchievementInfoToTooltip(tooltip)
+end
+
 -- Export for other Rated Stats modules to reuse the exact same tooltip.
 _G.RSTATS_Achiev_AddAchievementInfoToTooltip = function(tooltip, name, realm)
     if not tooltip or type(name) ~= "string" or name == "" then return end
@@ -679,36 +693,8 @@ tooltipWatcher:SetScript("OnEvent", function(_, event)
             end
         end)
 
-		-- Hook 1: General player units (includes mouseover, target, focus)
-		hooksecurefunc(GameTooltip, "SetUnit", function(tooltip)
-            local unit
-            local ok, _, u = pcall(tooltip.GetUnit, tooltip)
-            if ok then unit = u end
-			if not unit or not SafeUnitIsPlayer(unit) then return end
-		
-			local name, realm = UnitFullName(unit)
-			realm = realm or GetRealmName()
-		
-            -- Only append if the same player tooltip survives the delay.
-            QueueUnitAchievementTooltip(tooltip, name, realm)
-		end)
-		
-		-- Hook 2: Ensure the player's own tooltip *always* updates cleanly
-		hooksecurefunc(GameTooltip, "SetUnit", function(tooltip, unit)
-            if unit and type(unit) == "string" and issecretvalue and issecretvalue(unit) and scrubsecretvalues then
-                local ok, clean = pcall(scrubsecretvalues, unit)
-                if ok then unit = clean else return end
-            end
-            if not unit then return end
-			if UnitIsUnit(unit, "player") then
-				local name, realm = UnitFullName("player")
-				realm = realm or GetRealmName()
---				tooltip.__RatedStatsLast = nil -- force refresh
-				if tooltip:IsShown() then
-					AddAchievementInfoToTooltip(tooltip, name, realm)
-				end
-			end
-		end)
+		-- General player units, including world, nameplate and self tooltips.
+        hooksecurefunc(GameTooltip, "SetUnit", AddUnitAchievementTooltip)
 
 		-- Hook UnitFrame mouseovers (party/raid frames etc.)
 		hooksecurefunc("UnitFrame_OnEnter", function(self)
@@ -734,34 +720,10 @@ tooltipWatcher:SetScript("OnEvent", function(_, event)
 --			end)
 		end)
 
-		-- Hook CompactUnitFrame mouseovers (used by modern party/raid/enemy frames)
-		if TooltipDataProcessor then
-			TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Unit, function(tooltip, data)
-				if not tooltip or not data or not data.unit then return end
-
-				if not SafeUnitIsPlayer(data.unit) then return end
-
-				local okFull, name, realm = pcall(UnitFullName, data.unit)
-                if not okFull or type(name) ~= "string" then return end
-
-				realm = realm or GetRealmName()
-				if name and realm then
-					AddAchievementInfoToTooltip(tooltip, name, realm)
-				end
-			end)
-		else
-			-- Fallback: use general GameTooltip::SetUnit hook if TooltipDataProcessor unavailable
-			hooksecurefunc(GameTooltip, "SetUnit", function(tooltip)
-                local unit
-                local ok, _, u = pcall(tooltip.GetUnit, tooltip)
-                if ok then unit = u end
-                if unit and SafeUnitIsPlayer(unit) then
-					local name, realm = UnitFullName(unit)
-					realm = realm or GetRealmName()
-                    QueueUnitAchievementTooltip(tooltip, name, realm)
-				end
-			end)
-		end
+        -- Runs after every unit-tooltip rebuild, before Blizzard shows it.
+        if TooltipDataProcessor then
+            TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Unit, AddUnitAchievementTooltip)
+        end
 
         -- Hook LFG tooltips
         hooksecurefunc("LFGListUtil_SetSearchEntryTooltip", function(tooltip, resultID)
@@ -928,25 +890,9 @@ tooltipWatcher:SetScript("OnEvent", function(_, event)
         C_Timer.After(0.5, HookApplicantFrames)
 
 	elseif event == "UPDATE_MOUSEOVER_UNIT" then
-		if not UnitExists("mouseover") or not SafeUnitIsPlayer("mouseover") then
-			return
-		end
-	
-		-- Safely get mouse focus for all modern WoW versions
-		local mf = GetMouseFocus and GetMouseFocus()
-			or (UIParent and UIParent.GetMouseFocus and UIParent:GetMouseFocus())
-			or TheMouseFocus
-	
-		-- Prevent double/triple injections on unitframes (party/raid/arena/nameplate)
-		if mf and (mf.unit or mf.displayedUnit or (mf.GetUnit and mf:GetUnit())) then
-			return
-		end
-	
-		if GameTooltip:IsShown() then
-			local name, realm = UnitFullName("mouseover")
-			realm = realm or GetRealmName()
-			AddAchievementInfoToTooltip(GameTooltip, name, realm)
-		end
+        if GameTooltip:IsShown() then
+            AddUnitAchievementTooltip(GameTooltip)
+        end
 --
 --    elseif event == "PLAYER_TARGET_CHANGED" then
 --        if UnitExists("target") and UnitIsPlayer("target") then
