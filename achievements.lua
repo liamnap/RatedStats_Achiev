@@ -336,7 +336,8 @@ local function GetPvpAchievementSummary(entry)
                     end
                 elseif col.r1 then
                     for _, r1 in ipairs(R1Titles) do
-                        if name:find(r1:lower(), 1, true) == 1 then
+                        local r1Name = r1:lower()
+                        if name == r1Name or name:find(r1Name .. ":", 1, true) == 1 then
                             summary[col.key] = summary[col.key] + 1
                             if i > highestRankIndex then
                                 highestRank = r1
