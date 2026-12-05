@@ -720,6 +720,10 @@ async def get_pvp_achievements(session, headers):
         {"type": "exact", "value": "Lieutenant General"},
         {"type": "exact", "value": "Commander"},
         # Rated PvP Season Tiers
+        # Before the I/II split, these seasonal ranks had no numeral.
+        {"type": "prefix", "value": "Combatant:"},
+        {"type": "prefix", "value": "Challenger:"},
+        {"type": "prefix", "value": "Rival:"},
         {"type": "prefix", "value": "Combatant I"},
         {"type": "prefix", "value": "Combatant II"},
         {"type": "prefix", "value": "Challenger I"},
