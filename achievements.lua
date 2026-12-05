@@ -418,9 +418,7 @@ local function PrepareAchievementColumns(tooltip, summary)
     grid:Hide()
 
     local _, fontHeight = GameTooltipText:GetFont()
-    if issecretvalue and issecretvalue(fontHeight) then return end
-    fontHeight = fontHeight or 12
-    if not IsReadableTooltipNumber(fontHeight) or fontHeight <= 0 then return end
+    if not IsReadableTooltipNumber(fontHeight) or fontHeight <= 0 then fontHeight = 12 end
     local iconSize = math.max(16, math.ceil(fontHeight * 1.15))
     local gap, rowGap = 8, 2
     local x, index = 0, 0
@@ -452,7 +450,12 @@ local function PrepareAchievementColumns(tooltip, summary)
             cell.value:SetWidth(0)
             cell.value:SetText(tostring(summary[col.key] or 0))
             local textWidth = cell.value:GetStringWidth()
-            if not IsReadableTooltipNumber(textWidth) then return end
+            -- A reused tooltip's geometry can remain restricted after PvP.
+            -- These counts are our own database values; reserve a conservative
+            -- digit width when measurement is unavailable, then center normally.
+            if not IsReadableTooltipNumber(textWidth) then
+                textWidth = #tostring(summary[col.key] or 0) * fontHeight
+            end
             local width = math.ceil(math.max(iconSize * iconCount, textWidth)) + gap
             cell.icons:ClearAllPoints()
             cell.icons:SetPoint("TOPLEFT", grid, "TOPLEFT", x, 0)
@@ -465,36 +468,53 @@ local function PrepareAchievementColumns(tooltip, summary)
             x = x + width
         end
     end
-    grid:SetSize(x, iconSize + fontHeight + rowGap * 2)
-    -- Blizzard's insertion helper also performs arithmetic on frame/line sizes.
-    -- Check those before adding any achievement text, so restricted geometry
-    -- cannot leave a half-built block behind after leaving a PvP instance.
-    local ok, readable = pcall(function()
-        local line = tooltip:GetLeftLine(2)
-        if not line then return false end
-        local spacing = tooltip:GetCustomLineSpacing()
-        if issecretvalue and issecretvalue(spacing) then return false end
-        return (spacing == nil or IsReadableTooltipNumber(spacing))
-            and IsReadableTooltipNumber(line:GetLineHeight())
-            and IsReadableTooltipNumber(grid:GetHeight())
-            and IsReadableTooltipNumber(grid:GetWidth())
-            and IsReadableTooltipNumber(tooltip:GetMinimumWidth())
-            and IsReadableTooltipNumber(tooltip:NumLines())
+    grid.layoutWidth = x
+    grid.layoutHeight = iconSize + fontHeight + rowGap * 2
+    grid:SetSize(grid.layoutWidth, grid.layoutHeight)
+    return grid
+end
+
+local function InsertAchievementColumns(tooltip, grid)
+    -- A transparent inline texture reserves the exact area using the tooltip's
+    -- native layout. Do not read its dimensions or use GameTooltip_InsertFrame:
+    -- that helper does arithmetic on potentially secret frame/line geometry.
+    tooltip:AddLine(string.format("|TInterface\\AddOns\\RatedStats_Achiev\\tooltip-spacer.tga:%d:%d|t",
+        grid.layoutHeight, grid.layoutWidth), 1, 1, 1, false)
+    local ok, line = pcall(function()
+        local index = tooltip:NumLines()
+        if not IsReadableTooltipNumber(index) then return end
+        if tooltip.GetLeftLine then return tooltip:GetLeftLine(index) end
+        local name = tooltip:GetName()
+        return name and _G[name .. "TextLeft" .. index]
     end)
-    if ok and readable then return grid end
+    if not ok or not line then return end
+    grid:ClearAllPoints()
+    grid:SetPoint("TOPLEFT", line, "TOPLEFT", 0, 0)
+    grid:Show()
+end
+
+local achievementTooltips = setmetatable({}, { __mode = "k" })
+
+local function ClearAchievementTooltip(tip)
+    tip.__RatedStatsLast = nil
+    tip.__RatedStatsPendingTooltip = nil
+    if tip.__RatedStatsAchievementGrid then
+        tip.__RatedStatsAchievementGrid:Hide()
+    end
+end
+
+local function ResetAchievementTooltips()
+    for tip in pairs(achievementTooltips) do
+        if tip.__RatedStatsLast then tip:Hide() end
+        ClearAchievementTooltip(tip)
+    end
 end
 
 local function HookAchievementTooltipCleanup(tooltip)
     -- Invalidate queued additions as soon as this tooltip is cleared or reused.
+    achievementTooltips[tooltip] = true
     if not tooltip.__RatedStatsOnHideHooked then
         tooltip.__RatedStatsOnHideHooked = true
-        local function ClearAchievementTooltip(tip)
-            tip.__RatedStatsLast = nil
-            tip.__RatedStatsPendingTooltip = nil
-            if tip.__RatedStatsAchievementGrid then
-                tip.__RatedStatsAchievementGrid:Hide()
-            end
-        end
         tooltip:HookScript("OnHide", ClearAchievementTooltip)
         tooltip:HookScript("OnTooltipCleared", ClearAchievementTooltip)
     end
@@ -591,7 +611,7 @@ local function AddAchievementInfoToTooltip(tooltip, overrideName, overrideRealm)
     end
 
     if grid then
-        GameTooltip_InsertFrame(tooltip, grid)
+        InsertAchievementColumns(tooltip, grid)
     end
 
     tooltip.__RatedStatsLast = tooltipKey
@@ -666,12 +686,15 @@ local lastTooltipUnit = nil
 -- Defer hook until player is fully in the game
 local tooltipWatcher = CreateFrame("Frame")
 tooltipWatcher:RegisterEvent("PLAYER_LOGIN")
+tooltipWatcher:RegisterEvent("PLAYER_ENTERING_WORLD")
 tooltipWatcher:RegisterEvent("UPDATE_MOUSEOVER_UNIT")
 tooltipWatcher:RegisterEvent("PLAYER_TARGET_CHANGED")
 tooltipWatcher:RegisterEvent("PLAYER_FOCUS_CHANGED")
 
 tooltipWatcher:SetScript("OnEvent", function(_, event)
-    if event == "PLAYER_LOGIN" then
+    if event == "PLAYER_ENTERING_WORLD" then
+        ResetAchievementTooltips()
+    elseif event == "PLAYER_LOGIN" then
 
         -- Table to cache the most recent applicant names for use in tooltips
         local recentApplicants = {}
