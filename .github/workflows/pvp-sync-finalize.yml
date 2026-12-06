@@ -383,7 +383,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "Exporting final region_${REGION}.lua from accumulator…"
-          EXPORT_ONLY=1 python sync_pvp.py --mode finalize --region "$REGION"
+          EXPORT_ONLY=1 python -u scripts/monitor-export.py python -u sync_pvp.py --mode finalize --region "$REGION"
 
       - name: Upload merged SQLite DB
         if: always()
