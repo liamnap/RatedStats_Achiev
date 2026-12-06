@@ -1151,26 +1151,25 @@ async def process_characters(characters: dict, leaderboard_keys: set):
     for k, toks in fingerprints.items():
         for t in toks:
             bucket[t].append(k)
-    pair_counts = defaultdict(int)
-    # guard against giant buckets (very common tokens); skip if too large
+    # Count candidates for one character at a time, not all region pairs.
+    # Each unordered pair is still counted once per shared eligible token.
     MAX_BUCKET = 1000
-    for members in bucket.values():
-        n = len(members)
-        if n < 2 or n > MAX_BUCKET:
-            continue
-        for i in range(n - 1):
-            ai = members[i]
-            for j in range(i + 1, n):
-                bj = members[j]
-                if ai < bj:
-                    pair_counts[(ai, bj)] += 1
-                else:
-                    pair_counts[(bj, ai)] += 1
     THRESH = 10
-    for (a, b), cnt in pair_counts.items():
-        if cnt >= THRESH:
-            alt_map[a].append(b)
-            alt_map[b].append(a)
+    counts = {}
+    for a, tokens in fingerprints.items():
+        counts = defaultdict(int)
+        for token in tokens:
+            members = bucket[token]
+            if not 2 <= len(members) <= MAX_BUCKET:
+                continue
+            for b in members:
+                if a < b:
+                    counts[b] += 1
+        for b, count in counts.items():
+            if count >= THRESH:
+                alt_map[a].append(b)
+                alt_map[b].append(a)
+    del counts, fingerprints, bucket
 
     # connected components
     visited = set()
@@ -1191,10 +1190,13 @@ async def process_characters(characters: dict, leaderboard_keys: set):
                     stack.append(v)
         groups.append(sorted(comp))
 
-    # Prepare rows to write
-    # Also clean existing merged databases on export, so a repair does not
-    # require refetching every character before removing poisoned seed data.
-    rows_map = {k: (g, _dated_achievements(ach)) for k, g, ach in db_iter_rows()}
+    del alt_map, visited
+
+    def read_export_row(key):
+        row = db.execute("SELECT guid,ach_json FROM char_data WHERE key=?", (key,)).fetchone()
+        if row is None:
+            return 0, {}
+        return row[0], _dated_achievements(json.loads(row[1]))
 
     if MODE == "finalize" and os.getenv("EXPORT_ONLY", "") == "1":
         total_mains = len(groups)                          # one main per group
@@ -1206,7 +1208,6 @@ async def process_characters(characters: dict, leaderboard_keys: set):
             flush=True,
         )
 
-        entry_lines = []
         used_chars: set[str] = set()
     
         # Helper: merge multiple per-character achievement maps into one,
@@ -1238,44 +1239,45 @@ async def process_characters(characters: dict, leaderboard_keys: set):
                         merged[key] = dict(info_new)
             return merged
     
-        for comp in groups:
-            real_leaders = [m for m in comp if m in leaderboard_keys]
-            root = real_leaders[0] if real_leaders else comp[0]
-            alts = [m for m in comp if m != root]
+        def iter_entries():
+            for comp in groups:
+                real_leaders = [m for m in comp if m in leaderboard_keys]
+                root = real_leaders[0] if real_leaders else comp[0]
+                alts = [m for m in comp if m != root]
     
-            # If this character was already emitted earlier (either as a main
-            # or as an alt in another cluster), do not give it a second
-            # top-level entry. This prevents "alt + its own line" duplicates.
-            if root in used_chars:
-                continue
+                # If this character was already emitted earlier (either as a main
+                # or as an alt in another cluster), do not give it a second
+                # top-level entry. This prevents "alt + its own line" duplicates.
+                if root in used_chars:
+                    continue
     
-            used_chars.add(root)
-            used_chars.update(alts)
+                used_chars.add(root)
+                used_chars.update(alts)
     
-            # Union achievements across the entire alt cluster so that any
-            # achievement earned on any alt (e.g. Liami) appears on the
-            # cluster's main row (e.g. grommer-emeriss).
-            comp_maps: list[dict[int, dict]] = []
-            comp_guid = None
-            for k in comp:
-                g, ach_map = rows_map.get(k, (0, {}))
-                if comp_guid is None and g:
-                    comp_guid = g
-                comp_maps.append(ach_map)
+                # Union achievements across the entire alt cluster so that any
+                # achievement earned on any alt (e.g. Liami) appears on the
+                # cluster's main row (e.g. grommer-emeriss).
+                comp_maps: list[dict[int, dict]] = []
+                comp_guid = None
+                for k in comp:
+                    g, ach_map = read_export_row(k)
+                    if comp_guid is None and g:
+                        comp_guid = g
+                    comp_maps.append(ach_map)
     
-            merged_ach = _merge_ach_maps(comp_maps)
-            guid = comp_guid or rows_map[root][0]
+                merged_ach = _merge_ach_maps(comp_maps)
+                guid = comp_guid or read_export_row(root)[0]
     
-            alts_str = "{" + ",".join(f'"{a}"' for a in alts) + "}"
-            parts = [f'character="{root}"', f"alts={alts_str}", f"guid={guid}"]
+                alts_str = "{" + ",".join(f'"{a}"' for a in alts) + "}"
+                parts = [f'character="{root}"', f"alts={alts_str}", f"guid={guid}"]
     
-            # add all (unioned) achievements for this cluster into the entry
-            for i, (aid, info) in enumerate(sorted(merged_ach.items()), start=1):
-                esc = info["name"].replace('"', '\\"')
-                parts += [f"id{i}={aid}", f'name{i}="{esc}"']
+                # add all (unioned) achievements for this cluster into the entry
+                for i, (aid, info) in enumerate(sorted(merged_ach.items()), start=1):
+                    esc = info["name"].replace('"', '\\"')
+                    parts += [f"id{i}={aid}", f'name{i}="{esc}"']
     
-            # finally emit a Lua row for this main+alts cluster
-            entry_lines.append("    { " + ", ".join(parts) + " },\n")
+                # finally emit a Lua row for this main+alts cluster
+                yield "    { " + ", ".join(parts) + " },\n"
 
         # ---- initialise chunking state for EXPORT_ONLY finalize ----
         MAX_BYTES = int(os.getenv("MAX_LUA_PART_SIZE", str(49 * 1024 * 1024)))
@@ -1306,12 +1308,13 @@ async def process_characters(characters: dict, leaderboard_keys: set):
                 # OUTFILE is a Path, so use .stem and join in the same directory
                 fname = OUTFILE.parent / f"{OUTFILE.stem}_part{part_idx}.lua"
 
-            content = header + "".join(lines) + footer
             with open(str(fname), "w", encoding="utf-8") as outf:
-                outf.write(content)
+                outf.write(header)
+                outf.writelines(lines)
+                outf.write(footer)
             out_files.append(fname)
             print(
-                f"[DEBUG] Wrote chunk: {fname.name} with ~{len(content.encode('utf-8'))} bytes", flush=True
+                f"[DEBUG] Wrote chunk: {fname.name} with ~{fname.stat().st_size} bytes", flush=True
             )
 
         # Count each UTF-8 entry once rather than rebuilding the entire chunk.
@@ -1324,9 +1327,9 @@ async def process_characters(characters: dict, leaderboard_keys: set):
         )
         current_bytes = 0
         chunk_started = time.monotonic()
-        print(f"[DEBUG] Chunking {len(entry_lines)} Lua entries", flush=True)
+        print(f"[DEBUG] Chunking {len(groups)} Lua entries", flush=True)
 
-        for line in entry_lines:
+        for line in iter_entries():
             line_bytes = len(line.encode("utf-8"))
             total_size = current_bytes + line_bytes + header_len + footer_len
 
