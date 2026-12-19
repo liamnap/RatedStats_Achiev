@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 import os
+from collections import Counter
+from alt_matching import MAX_BUCKET, MOUNT_TIERS, qualifies
 import sys
 import json
 import argparse
@@ -311,7 +313,6 @@ def generate_lua_snippet(character_key: str, guid: int, ach_map: dict):
 # Alt-detection from merged SQLite DB (achiev_<region>.db)
 # ---------------------------------------------------------------------------
 
-ALT_SHARED_THRESHOLD = 10  # min shared (aid, timestamp) pairs to consider a candidate
 
 
 def _load_merged_db(region: str) -> sqlite3.Connection | None:
@@ -458,9 +459,12 @@ def run_alt_detection(region: str, char_realm: str):
     target = rows[target_key]
     target_tokens = _build_tokens(target["ach"])
     if not target_tokens:
-        print(f"\n[WARN] Character {target_key} has no timestamped PvP achievements in merged DB.", file=sys.stderr)
+        print(f"\n[WARN] Character {target_key} has no timestamped achievements in merged DB.", file=sys.stderr)
         return
 
+    frequencies = Counter(t for row in rows.values()
+                          for t in target_tokens & _build_tokens(row["ach"]))
+    eligible = {t for t in target_tokens if frequencies[t] <= MAX_BUCKET}
     candidates = []
     for key, row in rows.items():
         if key == target_key:
@@ -468,9 +472,9 @@ def run_alt_detection(region: str, char_realm: str):
         tokens = _build_tokens(row["ach"])
         if not tokens:
             continue
-        shared = target_tokens & tokens
+        shared = eligible & tokens
         shared_count = len(shared)
-        if shared_count >= ALT_SHARED_THRESHOLD:
+        if qualifies(shared):
             candidates.append(
                 {
                     "key": key,
@@ -487,11 +491,11 @@ def run_alt_detection(region: str, char_realm: str):
 
     print(f"\n=== Alt candidates from merged DB for {target_key} (region={region}) ===")
     print(f"Main GUID: {target['guid']}")
-    print(f"Timestamped PvP achievements on main: {len(target_tokens)}")
+    print(f"Timestamped achievements on main: {len(target_tokens)}")
     print()
 
     if not candidates:
-        print(f"No alt candidates met threshold (shared timestamped achievements ≥ {ALT_SHARED_THRESHOLD}).")
+        print("No candidates met the mount-based alt rules.")
         return
 
     # Compact, aligned summary table
@@ -671,6 +675,10 @@ def main():
         print(f"{aid}\t{info['name']}")
 
     api_map_full = fetch_character_pvp_achievements(region, name, realm)
+    print("\n=== Mount milestones (alt detection only) ===")
+    for aid, ts in sorted(_build_tokens(api_map_full)):
+        if aid in MOUNT_TIERS:
+            print(f"{aid}\t{api_map_full[aid]['name']}\t{ts}")
     # filter API results to KEYWORDS
     api_map = {}
     for aid, info in api_map_full.items():

@@ -2,7 +2,6 @@ local RatedStats, Achiev = ...
 local playerName   = UnitName("player") .. "-" .. GetRealmName()
 local lastMatchActive = 0
 local hasAnnouncedCurrentMatch = false
-local pendingArenaSummary = false
 local pendingArenaBracket = nil
 
 local f = CreateFrame("Frame")
@@ -1023,12 +1022,12 @@ local function GetAnnounceTargetForCurrentMatch()
         return settings.achievAnnounce3v3 or settings.achievAnnounce2v2 or 2
     end
 
-    if C_PvP and (C_PvP.IsRatedBattleground and C_PvP.IsRatedBattleground()) then
-        return settings.achievAnnounceRBG or 1
-    end
-
     if C_PvP and (C_PvP.IsSoloRBG and C_PvP.IsSoloRBG()) then
         return settings.achievAnnounceRBGB or 1
+    end
+
+    if C_PvP and (C_PvP.IsRatedBattleground and C_PvP.IsRatedBattleground()) then
+        return settings.achievAnnounceRBG or 1
     end
 
     -- Random BG / unknown: keep it self to avoid spam.
@@ -1076,45 +1075,6 @@ local function ResolveChatChannelFromTarget(target)
     end
 
     return nil
-end
-
-local function GetExpectedRatedRosterSize()
-    if C_PvP and C_PvP.IsRatedBattleground and C_PvP.IsRatedBattleground() then
-        return 20
-    end
-
-    if C_PvP and C_PvP.IsSoloRBG and C_PvP.IsSoloRBG() then
-        return 16
-    end
-
-    return nil
-end
-
-local function HasFullRatedScoreboardRoster()
-    local expected = GetExpectedRatedRosterSize()
-    if not expected then return false end
-
-    local numScores = GetNumBattlefieldScores()
-    if not numScores or numScores < expected then
-        return false
-    end
-
-    local myFaction = UnitFactionGroup("player")
-    local friendlyCount, enemyCount = 0, 0
-
-    for i = 1, numScores do
-        local name, _, _, _, _, factionIndex = GetBattlefieldScore(i)
-        if name and factionIndex ~= nil then
-            local faction = (factionIndex == 0) and "Horde" or "Alliance"
-            if faction == myFaction then
-                friendlyCount = friendlyCount + 1
-            else
-                enemyCount = enemyCount + 1
-            end
-        end
-    end
-
-    return (friendlyCount + enemyCount) == expected and friendlyCount > 0 and enemyCount > 0
 end
 
 local function IsMatchPastPreGame()
@@ -1279,335 +1239,179 @@ queueWatcher:SetScript("OnEvent", function(_, event, ...)
 end)
 
 -----------------------------------------------------------
--- RatedStats: Post Team Summary after entering PvP instance
+-- Match summaries: full BG roster before gates, arena roster after completion.
 -----------------------------------------------------------
+local summaryGeneration = 0
+local summaryTimerPending = false
+local summaryCompletedAt = nil
+local summaryLastRequest = -math.huge
+local summaryBGActive = false
 
-local function PostPvPTeamSummary()
-    if not IsInInstance() then return end
-    local inInstance, instanceType = IsInInstance()
-    if not (inInstance and (instanceType == "pvp" or instanceType == "arena")) then return end
+local function SummaryValueReadable(value)
+    return not (issecretvalue and issecretvalue(value))
+end
 
-    local myTeam = {}
-    local enemyTeam = {}
-    local seenEnemies = {}
+local function GetSummaryKind()
+    if C_PvP and C_PvP.IsRatedSoloShuffle and C_PvP.IsRatedSoloShuffle() then return "shuffle", 6 end
+    -- Blitz must be checked first in case the broader rated-BG API also matches.
+    if C_PvP and C_PvP.IsSoloRBG and C_PvP.IsSoloRBG() then return "blitz", 16 end
+    if C_PvP and C_PvP.IsRatedBattleground and C_PvP.IsRatedBattleground() then return "rbg", 20 end
+    if C_PvP and C_PvP.IsRatedArena and C_PvP.IsRatedArena() and not IsArenaSkirmish() then
+        return "arena"
+    end
+end
 
-    local function collectTeamData(unitPrefix, count, target)
-        for i = 1, count do
-            local unit = unitPrefix .. i
-            if UnitExists(unit) and SafeUnitIsPlayer(unit) and not UnitIsUnit(unit, "player") then
-                local name, realm = UnitFullName(unit)
-                realm = realm or GetRealmName()
-                local normRealm = NormalizeRealmSlug(realm)
-                local fullName  = NormalizeCharacterKey(name .. "-" .. normRealm)
-                local cached = achievementCache[fullName]
-                if not cached then
-                    local entry = LookupRegionEntry(fullName)
-                    if entry then
-                        cached = GetPvpAchievementSummary(entry)
-                        achievementCache[fullName] = cached
-                    end
-                end
-                local label = cached and cached.label or "Not Seen in Bracket"
-                table.insert(target, name .. " - " .. label)
-            end
+local function SummaryCharacter(name, realm)
+    if not SummaryValueReadable(name) or not SummaryValueReadable(realm) then return end
+    if type(name) ~= "string" or name == "" then return end
+    local baseName, nameRealm = name:match("^([^-]+)%-(.+)$")
+    baseName = baseName or name
+    realm = nameRealm or realm or GetRealmName()
+    return NormalizeCharacterKey(baseName .. "-" .. NormalizeRealmSlug(realm)), baseName
+end
+
+local function ReadSummaryRoster()
+    local count = GetNumBattlefieldScores()
+    if not SummaryValueReadable(count) or type(count) ~= "number" or count == 0 then return end
+    local roster, seen = {}, {}
+    local player, realm = UnitFullName("player")
+    local playerKey = SummaryCharacter(player, realm)
+    local playerTeam
+    for i = 1, count do
+        local name, _, _, _, _, team = GetBattlefieldScore(i)
+        local key, baseName = SummaryCharacter(name)
+        if not key or not SummaryValueReadable(team) or (team ~= 0 and team ~= 1) then return end
+        if not seen[key] then
+            seen[key] = true
+            roster[#roster + 1] = {key = key, name = baseName, team = team}
+        end
+        if key == playerKey then playerTeam = team end
+    end
+    if playerTeam == nil then return end
+    return roster, playerTeam
+end
+
+local function SummaryPlayerLine(player)
+    local cached = achievementCache[player.key]
+    if not cached then
+        local entry = LookupRegionEntry(player.key)
+        if entry then
+            cached = GetPvpAchievementSummary(entry)
+            achievementCache[player.key] = cached
         end
     end
+    return player.name .. " - " .. (cached and cached.label or "Not Seen in Bracket")
+end
 
-    -- Use 'party' units for small groups (arena / shuffle), 'raid' for Rated BGs
-    if IsInRaid() then
-        collectTeamData("raid", GetNumGroupMembers(), myTeam)
-    else
-        collectTeamData("party", GetNumGroupMembers() - 1, myTeam)
+local function PrintMatchSummary(kind, expected)
+    local roster, playerTeam = ReadSummaryRoster()
+    if not roster then return false end
+    local allies, enemies = {}, {}
+    for _, player in ipairs(roster) do
+        local team = player.team == playerTeam and allies or enemies
+        team[#team + 1] = player
     end
-    
-    -- Only add yourself manually if you weren’t included by party/raid units
-    local name, realm = UnitFullName("player")
-    realm = realm or GetRealmName()
-    local normRealm = NormalizeRealmSlug(realm)
-    local fullName  = NormalizeCharacterKey(name .. "-" .. normRealm)
-    local foundSelf = false
-    for _, member in ipairs(myTeam) do
-        if member:lower():find(fullName, 1, true) then
-            foundSelf = true
-            break
+    if kind == "arena" then
+        local bracket = pendingArenaBracket
+        if bracket ~= 2 and bracket ~= 3 then
+            if #roster == 4 then bracket = 2 elseif #roster == 6 then bracket = 3 end
         end
-    end
-    if not foundSelf then
-        local cached = achievementCache[fullName]
-        if not cached then
-            local entry = LookupRegionEntry(fullName)
-            if entry then
-                cached = GetPvpAchievementSummary(entry)
-                achievementCache[fullName] = cached
-            end
-        end
-        local label = cached and cached.label or "Not Seen in Bracket"
-        local baseName = name
-        table.insert(myTeam, 1, baseName .. " - " .. label)
-    end
-
-    local function addScoreboardPlayer(name, isEnemy)
-        if not name or type(name) ~= "string" then return end
-
-        local baseName, realm = name:match("^([^-]+)%-(.+)$")
-        baseName = baseName or name
-        if not baseName or baseName == "" then return end
-
-        realm = realm or GetRealmName()
-
-        local okRealm, normRealm = pcall(NormalizeRealmSlug, realm)
-        if not okRealm or not normRealm then return end
-
-        local okFull, fullName = pcall(function()
-            return NormalizeCharacterKey(baseName .. "-" .. normRealm)
-        end)
-        if not okFull or not fullName then return end
-
-        if seenEnemies[fullName] then return end
-
-        local cached = achievementCache[fullName]
-        if not cached then
-            local entry = LookupRegionEntry(fullName)
-            if entry then
-                cached = GetPvpAchievementSummary(entry)
-                achievementCache[fullName] = cached
-            end
-        end
-
-        local label = cached and cached.label or "Not Seen in Bracket"
-
-        if isEnemy then
-            seenEnemies[fullName] = true
-            table.insert(enemyTeam, baseName .. " - " .. label)
-        end
-    end
-
-    -- Attempt enemy team collection (only works in rated battlegrounds/shuffle)
-    local function addEnemy(unit)
-        if not UnitExists(unit) or not SafeUnitIsPlayer(unit) or UnitIsFriend("player", unit) then return end
-        local name, realm = UnitFullName(unit)
-        realm = realm or GetRealmName()
-
-        -- Midnight: enemy unit names can be "secret" (cannot be indexed/used in string ops).
-        -- Try a safer fallback; if still unavailable/secret, skip cleanly.
-        if not name or type(name) ~= "string" then
-            local raw = GetUnitName(unit, true) -- can be "Name-Realm"
-            if raw and type(raw) == "string" then
-                local n, r = raw:match("^([^-]+)%-(.+)$")
-                n = n or raw
-                name = n
-                if r and r ~= "" then
-                    realm = r
-                end
-            end
-        end
-        if not name or type(name) ~= "string" then return end
-
-        local okRealm, normRealm = pcall(NormalizeRealmSlug, realm)
-        if not okRealm or not normRealm then return end
-
-        local okFull, fullName = pcall(function()
-            return NormalizeCharacterKey(name .. "-" .. normRealm)
-        end)
-        if not okFull or not fullName then return end
-
-        local cached = achievementCache[fullName]
-        if seenEnemies[fullName] then return end  -- skip duplicates
-        seenEnemies[fullName] = true
-        if not cached then
-            local entry = LookupRegionEntry(fullName)
-            if entry then
-                cached = GetPvpAchievementSummary(entry)
-                achievementCache[fullName] = cached
-            end
-        end
-        local label = cached and cached.label or "Not Seen in Bracket"
-        local baseName = name
-        table.insert(enemyTeam, baseName .. " - " .. label)
-    end
-
-    if instanceType == "arena" or (C_PvP and C_PvP.IsRatedSoloShuffle and C_PvP.IsRatedSoloShuffle()) then
-        local numScores = GetNumBattlefieldScores()
-        local myFaction = UnitFactionGroup("player")
-
-        if numScores and numScores > 0 then
-            for i = 1, numScores do
-                local name, _, _, _, _, factionIndex = GetBattlefieldScore(i)
-                if name and factionIndex ~= nil then
-                    local faction = (factionIndex == 0) and "Horde" or "Alliance"
-                    local isEnemy = (faction ~= myFaction)
-                    addScoreboardPlayer(name, isEnemy)
-                end
-            end
-        end
-    else
-        -- Prefer nameplates, but fall back to arena enemies if available
-        for i = 1, 20 do addEnemy("nameplate" .. i) end
-        for i = 1, 6 do addEnemy("arena" .. i) end
+        if not bracket or #allies ~= bracket or #enemies ~= bracket then return false end
+        pendingArenaBracket = bracket
+    elseif #roster ~= expected then
+        return false
+    elseif kind ~= "shuffle" and (#allies ~= expected / 2 or #enemies ~= expected / 2) then
+        return false
     end
 
     local target = GetAnnounceTargetForCurrentMatch()
-    AnnounceLine("=== Rated Stats - Achievements PvP Summary ===", target)
-    if #enemyTeam > 0 then
-        AnnounceLine(centerText("My Team", 45) .. " || " .. centerText("Enemy Team", 45), target)
-    else
-        AnnounceLine(centerText("My Team", 45) .. " || " .. centerText("Enemy Team (unavailable)", 45), target)
+    -- Wait until the chosen chat channel is usable; do not consume a pending summary in combat.
+    if target ~= 0 and target ~= 1 then
+        if not ResolveChatChannelFromTarget(target) or (InCombatLockdown and InCombatLockdown()) then return false end
     end
-
-    local maxRows = math.max(#myTeam, #enemyTeam)
-    for i = 1, maxRows do
-        local left = myTeam[i] or ""
-        local right = enemyTeam[i] or ""
-        if #enemyTeam > 0 then
-            AnnounceLine(centerText(left, 45) .. " || " .. centerText(right, 45), target)
-        else
-            -- Don't spam blank enemy rows; just print our team.
-            AnnounceLine(left, target)
+    if kind == "shuffle" or kind == "arena" then
+        local title = kind == "shuffle" and "Solo Shuffle Players" or "Arena Opponents"
+        AnnounceLine("|cffb69e86=== Rated Stats - Achievements: " .. title .. " ===|r", target)
+        for _, player in ipairs(kind == "shuffle" and roster or enemies) do
+            AnnounceLine(SummaryPlayerLine(player), target)
         end
+    else
+        AnnounceLine("|cffb69e86=== Rated Stats - Achievements ===|r", target)
+        for i = 1, #allies do
+            local left = (playerTeam == 0 and "|cFFFF3333" or "|cFF3366FF") .. SummaryPlayerLine(allies[i]) .. "|r"
+            local right = (playerTeam == 0 and "|cFF3366FF" or "|cFFFF3333") .. SummaryPlayerLine(enemies[i]) .. "|r"
+            AnnounceLine(string.format("%-45s || %-45s", left, right), target)
+        end
+    end
+    return true
+end
+
+local TryMatchSummary
+local function ScheduleMatchSummary()
+    if summaryTimerPending then return end
+    summaryTimerPending = true
+    local generation = summaryGeneration
+    C_Timer.After(1, function()
+        if generation ~= summaryGeneration then return end
+        summaryTimerPending = false
+        TryMatchSummary()
+    end)
+end
+
+TryMatchSummary = function()
+    local inside, instanceType = IsInInstance()
+    if not inside or (instanceType ~= "pvp" and instanceType ~= "arena") or hasAnnouncedCurrentMatch then return end
+    local kind, expected = GetSummaryKind()
+    local state = C_PvP and C_PvP.GetActiveMatchState and C_PvP.GetActiveMatchState()
+    local complete = Enum and Enum.PvPMatchState and state == Enum.PvPMatchState.Complete
+    if complete and not summaryCompletedAt then summaryCompletedAt = GetTime() end
+    if kind == "rbg" or kind == "blitz" then
+        if summaryBGActive or summaryCompletedAt or IsMatchPastPreGame() then return end
+    elseif kind == "arena" or kind == "shuffle" then
+        if not summaryCompletedAt then
+            -- Completion events/state changes restart the work, including after a mid-match reload.
+            return
+        end
+    end
+    if summaryCompletedAt and GetTime() - summaryCompletedAt > 120 then return end
+    if kind and PrintMatchSummary(kind, expected) then
+        hasAnnouncedCurrentMatch = true
+        return
+    end
+    ScheduleMatchSummary()
+    -- Request fresh data as well as listening for updates; throttle requests independently of events.
+    if kind and GetTime() - summaryLastRequest >= 2 then
+        summaryLastRequest = GetTime()
+        if RequestBattlefieldScoreData then RequestBattlefieldScoreData() end
     end
 end
 
 local instanceWatcher = CreateFrame("Frame")
 instanceWatcher:RegisterEvent("PLAYER_ENTERING_WORLD")
+instanceWatcher:RegisterEvent("UPDATE_BATTLEFIELD_STATUS")
+instanceWatcher:RegisterEvent("UPDATE_BATTLEFIELD_SCORE")
+instanceWatcher:RegisterEvent("PVP_MATCH_STATE_CHANGED")
 instanceWatcher:RegisterEvent("PVP_MATCH_ACTIVE")
 instanceWatcher:RegisterEvent("PVP_MATCH_COMPLETE")
-
-instanceWatcher:SetScript("OnEvent", function(_, event, ...)
-    local inInstance, instanceType = IsInInstance()
-
-    -- 🔸 PvP Instances (BG / RBG / Blitz)
+instanceWatcher:SetScript("OnEvent", function(_, event)
     if event == "PLAYER_ENTERING_WORLD" then
+        summaryGeneration = summaryGeneration + 1
+        summaryTimerPending = false
+        summaryCompletedAt = nil
+        summaryLastRequest = -math.huge
+        summaryBGActive = false
         hasAnnouncedCurrentMatch = false
-        pendingArenaSummary = false
         pendingArenaBracket = nil
-        -- exclude arena/skirmish/shuffle; handled by PVP_MATCH_ACTIVE instead
-        if inInstance
-            and instanceType == "pvp"
-            and not IsActiveBattlefieldArena()
-            and (
-                (C_PvP and C_PvP.IsRatedBattleground and C_PvP.IsRatedBattleground())
-                or
-                (C_PvP and C_PvP.IsSoloRBG and C_PvP.IsSoloRBG())
-            )
-        then
-            local tries = 0
-
-            local function TryRatedBGAnnounce()
-                tries = tries + 1
-
-                if hasAnnouncedCurrentMatch then
-                    return
-                end
-
-                if not HasFullRatedScoreboardRoster() then
-                    if tries < 30 then
-                        C_Timer.After(1.0, TryRatedBGAnnounce)
-                    end
-                    return
-                end
-
-                local numScores = GetNumBattlefieldScores()
-                if not numScores or numScores <= 0 then
-                    if tries < 30 then
-                        C_Timer.After(1.0, TryRatedBGAnnounce)
-                    end
-                    return
-                end
-
-                hasAnnouncedCurrentMatch = true
-
-                local myFaction = UnitFactionGroup("player")
-                local myTeam, enemyTeam = {}, {}
-
-                for i = 1, numScores do
-                    local name, _, _, _, _, factionIndex = GetBattlefieldScore(i)
-                    if name and factionIndex ~= nil then
-                        local faction = (factionIndex == 0) and "Horde" or "Alliance"
-                        local isEnemy = (faction ~= myFaction)
-
-                        local baseName, realm = name:match("^([^-]+)%-(.+)$")
-                        baseName = baseName or name
-                        realm = realm or GetRealmName()
-                        local normRealm = NormalizeRealmSlug(realm)
-                        local fullName = NormalizeCharacterKey(baseName .. "-" .. normRealm)
-
-                        local cached = achievementCache[fullName]
-                        if not cached then
-                            local entry = LookupRegionEntry(fullName)
-                            if entry then
-                                cached = GetPvpAchievementSummary(entry)
-                                achievementCache[fullName] = cached
-                            end
-                        end
-
-                        local label = cached and cached.label or "Not Seen in Bracket"
-                        if isEnemy then
-                            table.insert(enemyTeam, string.format("%s - %s", baseName, label))
-                        else
-                            table.insert(myTeam, string.format("%s - %s", baseName, label))
-                        end
-                    end
-                end
-
-                local target = GetAnnounceTargetForCurrentMatch()
-                AnnounceLine("|cffb69e86=== Rated Stats - Achievements ===|r", target)
-
-                local maxRows = math.max(#myTeam, #enemyTeam)
-                for i = 1, maxRows do
-                    local left = myTeam[i] or ""
-                    local right = enemyTeam[i] or ""
-
-                    if myFaction == "Horde" then
-                        left = "|cFFFF3333" .. left .. "|r"
-                        right = "|cFF3366FF" .. right .. "|r"
-                    else
-                        left = "|cFF3366FF" .. left .. "|r"
-                        right = "|cFFFF3333" .. right .. "|r"
-                    end
-
-                    AnnounceLine(string.format("%-45s || %-45s", left, right), target)
-                end
-            end
-
-            C_Timer.After(1.0, TryRatedBGAnnounce)
-        end
+    elseif event == "PVP_MATCH_ACTIVE" then
+        lastMatchActive = GetTime()
+        local _, instanceType = IsInInstance()
+        summaryBGActive = instanceType == "pvp"
+        local count = GetNumArenaOpponentSpecs and GetNumArenaOpponentSpecs()
+        if SummaryValueReadable(count) and (count == 2 or count == 3) then pendingArenaBracket = count end
+    elseif event == "PVP_MATCH_COMPLETE" then
+        summaryCompletedAt = summaryCompletedAt or GetTime()
     end
-
-    if event == "PVP_MATCH_COMPLETE" then
-        if inInstance
-            and (instanceType == "arena" or instanceType == "pvp")
-            and (
-                (C_PvP and C_PvP.IsRatedSoloShuffle and C_PvP.IsRatedSoloShuffle())
-                or
-                (C_PvP and C_PvP.IsRatedArena and C_PvP.IsRatedArena() and not IsArenaSkirmish())
-            )
-            and pendingArenaSummary
-            and not hasAnnouncedCurrentMatch
-        then
-            pendingArenaSummary = false
-            hasAnnouncedCurrentMatch = true
-            C_Timer.After(0.01, PostPvPTeamSummary)
-        end
-        return
-    end
-
-    pendingArenaSummary = false
-    pendingArenaBracket = nil
-    -- 🔸 Arenas / Solo Shuffle
-    if event == "PVP_MATCH_ACTIVE" then
-        if inInstance
-            and (instanceType == "arena" or instanceType == "pvp")
-            and (
-                (C_PvP and C_PvP.IsRatedSoloShuffle and C_PvP.IsRatedSoloShuffle())
-                or
-                (C_PvP and C_PvP.IsRatedArena and C_PvP.IsRatedArena() and not IsArenaSkirmish())
-            )
-        then
-            lastMatchActive = GetTime()
-            pendingArenaSummary = true
-            pendingArenaBracket = (GetNumArenaOpponentSpecs and GetNumArenaOpponentSpecs()) or nil
-        end
-    end
+    TryMatchSummary()
 end)
 
 -- ---------------------------------------------------------------------------
