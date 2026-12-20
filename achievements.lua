@@ -310,7 +310,18 @@ local function centerText(text, width)
     return string.rep(" ", pad) .. str .. string.rep(" ", width - len - pad)
 end
 
+-- Each season counts once at the highest recorded tier and every lower tier.
+-- Keep specialist titles and historical battleground ranks independent.
+local progressionRanks = {
+    "a", "b", "c", "d", "e", "f", "g", "i"
+}
+local progressionIndex = {}
+for rank, key in ipairs(progressionRanks) do
+    progressionIndex[key] = rank
+end
+
 local function GetPvpAchievementSummary(entry)
+    local seasonRanks = {}
     local summary = {}
     local highestRank = nil
     local highestRankIndex = 0
@@ -334,9 +345,15 @@ local function GetPvpAchievementSummary(entry)
             local name = val:lower()
 
             for i, col in ipairs(PvpRankColumns) do
-                if col.prefix and (name:find(col.prefix:lower(), 1, true)
+                if col.prefix and (name:find(col.prefix:lower(), 1, true) == 1
                     or (col.legacyPrefix and name:find(col.legacyPrefix:lower(), 1, true) == 1)) then
-                    summary[col.key] = summary[col.key] + 1
+                    local season = name:match(":%s*(.+)$")
+                    local rank = season and progressionIndex[col.key]
+                    if rank then
+                        seasonRanks[season] = math.max(seasonRanks[season] or 0, rank)
+                    else
+                        summary[col.key] = summary[col.key] + 1
+                    end
                     if i > highestRankIndex then
                         highestRank = val  -- ✅ store actual match string
                         highestRankIndex = i
@@ -377,6 +394,13 @@ local function GetPvpAchievementSummary(entry)
                     end
                 end
             end
+        end
+    end
+
+    for _, highest in pairs(seasonRanks) do
+        for rank = 1, highest do
+            local key = progressionRanks[rank]
+            summary[key] = summary[key] + 1
         end
     end
 
