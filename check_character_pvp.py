@@ -544,6 +544,77 @@ def run_alt_detection(region: str, char_realm: str):
                 f"{main_info.get('ts')}\t{cand_info.get('ts')}"
             )
 
+def print_tooltip(character, region, achievements):
+    """Mirror the addon's exported entry, including inherited achievements."""
+    from html import escape
+
+    lua = Path(__file__).with_name("achievements.lua").read_text(encoding="utf-8")
+
+    def table(name):
+        return lua.split(f"local {name} = {{", 1)[1].split("\n}", 1)[0]
+
+    titles = {key: re.findall(r'"([^"]+)"', table(name))
+              for key, name in (("n", "R1Titles"), ("o", "HeroTitles"))}
+    icons = {"n": "r1", "o": "horde alliance"}
+    columns = []
+    highest = None
+    for line in table("PvpRankColumns").splitlines():
+        col = dict(re.findall(r'(\w+)\s*=\s*"([^"]*)"', line))
+        if "key" not in col:
+            continue
+        key = col["key"]
+        prefix = col.get("prefix", "").lower()
+        legacy = col.get("legacyPrefix", "").lower()
+        matches = set()
+        best = None
+        for aid, info in achievements.items():
+            name = info["name"].lower()
+            if (prefix and prefix in name) or (legacy and name.startswith(legacy)):
+                matches.add(aid)
+                best = best or info["name"]
+            for title in titles.get(key, ()):
+                if name == title.lower() or name.startswith(title.lower() + ":"):
+                    best = best or title
+                    if key == "o":
+                        season = name.partition(":")[2].strip()
+                        if season:
+                            matches.add(season)
+                    else:
+                        matches.add(aid)
+        if best:
+            highest = best
+        if "hidden = true" not in line:
+            label = col.get("prefix", col["label"].split(" (")[0]).rstrip(":")
+            icon = icons.get(key, label.split()[0].lower())
+            columns.append((label, icon, len(matches)))
+
+    rank = f"Highest PvP Rank: {highest}" if highest else "No History / Not Seen in Bracket"
+    print("\n=== Rated Stats - Achievements (Lua export) ===")
+    print(rank)
+    visible = any(count for _, _, count in columns)
+    if visible:
+        print(" | ".join(label for label, _, _ in columns))
+        print(" | ".join(str(count).center(len(label)) for label, _, count in columns))
+
+    output = os.getenv("GITHUB_STEP_SUMMARY")
+    if not output:
+        return
+    with open(output, "a", encoding="utf-8") as out:
+        print(f"### Rated Stats - Achievements · {escape(character)} ({escape(region.upper())})", file=out)
+        print(f"\n**{escape(rank)}**\n", file=out)
+        if visible:
+            base = f"https://raw.githubusercontent.com/{os.environ['GITHUB_REPOSITORY']}/{os.environ['GITHUB_SHA']}/images"
+            headers = []
+            for label, icons_for_rank, _ in columns:
+                images = "".join(f'<img src="{base}/{icon}.png" width="24" alt="{icon}">'
+                                 for icon in icons_for_rank.split())
+                headers.append(f"{images}<br>{escape(label)}")
+            print("| " + " | ".join(headers) + " |", file=out)
+            print("|" + ":---:|" * len(columns), file=out)
+            print("| " + " | ".join(f"**{count}**" for _, _, count in columns) + " |", file=out)
+        print("\nCounts from the addon’s Lua export, including linked alts.", file=out)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Check single character PvP achievements")
     parser.add_argument("--region", required=True, help="Region code: us, eu, kr, tw")
@@ -567,6 +638,7 @@ def main():
     name, realm = char_realm.split("-", 1)
 
     baseline_full = seed_from_lua_for_character(region, char_realm)
+    print_tooltip(args.character_realm, region, baseline_full)
     # filter baseline to the same KEYWORDS list
     KEYWORDS = [
         # Main Achievements
