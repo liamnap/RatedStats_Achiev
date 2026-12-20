@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import os
+from alt_matching import MAX_BUCKET, MOUNT_TIERS, pvp_only, qualifies
 import sys
 import shutil
 import json
@@ -998,7 +999,7 @@ async def process_characters(characters: dict, leaderboard_keys: set):
                     ach_dict = {}
                     for ach in earned:
                         aid = ach["id"]
-                        if aid not in pvp_achs:
+                        if aid not in pvp_achs and aid not in MOUNT_TIERS:
                             continue
                         ts = ach.get("completed_timestamp")
                         ach_dict[aid] = {"name": ach["achievement"]["name"], "ts": ts}
@@ -1139,7 +1140,7 @@ async def process_characters(characters: dict, leaderboard_keys: set):
     # build fingerprints & alt_map
     fingerprints = {
         k: {
-            (aid, info["ts"]) for aid, info in _dated_achievements(ach).items()
+            (int(aid), info["ts"]) for aid, info in _dated_achievements(ach).items()
         }
         for k, _, ach in db_iter_rows()
     }
@@ -1151,25 +1152,18 @@ async def process_characters(characters: dict, leaderboard_keys: set):
     for k, toks in fingerprints.items():
         for t in toks:
             bucket[t].append(k)
-    # Count candidates for one character at a time, not all region pairs.
-    # Each unordered pair is still counted once per shared eligible token.
-    MAX_BUCKET = 1000
-    THRESH = 10
-    counts = {}
+    # Only mount matches can initiate a link. Ignore common tokens in both paths.
     for a, tokens in fingerprints.items():
-        counts = defaultdict(int)
+        candidates = set()
         for token in tokens:
-            members = bucket[token]
-            if not 2 <= len(members) <= MAX_BUCKET:
-                continue
-            for b in members:
-                if a < b:
-                    counts[b] += 1
-        for b, count in counts.items():
-            if count >= THRESH:
+            if token[0] in MOUNT_TIERS and len(bucket[token]) <= MAX_BUCKET:
+                candidates.update(b for b in bucket[token] if a < b)
+        for b in candidates:
+            shared = tokens & fingerprints[b]
+            if qualifies(t for t in shared if len(bucket[t]) <= MAX_BUCKET):
                 alt_map[a].append(b)
                 alt_map[b].append(a)
-    del counts, fingerprints, bucket
+    del fingerprints, bucket
 
     # connected components
     visited = set()
@@ -1196,7 +1190,7 @@ async def process_characters(characters: dict, leaderboard_keys: set):
         row = db.execute("SELECT guid,ach_json FROM char_data WHERE key=?", (key,)).fetchone()
         if row is None:
             return 0, {}
-        return row[0], _dated_achievements(json.loads(row[1]))
+        return row[0], pvp_only(_dated_achievements(json.loads(row[1])))
 
     if MODE == "finalize" and os.getenv("EXPORT_ONLY", "") == "1":
         total_mains = len(groups)                          # one main per group
@@ -1373,7 +1367,7 @@ async def process_characters(characters: dict, leaderboard_keys: set):
                 if k not in characters:
                     continue
                 parts = [f'character="{k}"', "alts={}", f"guid={guid}"]
-                for i, (aid, info) in enumerate(sorted(ach_map.items()), start=1):
+                for i, (aid, info) in enumerate(sorted(pvp_only(ach_map).items()), start=1):
                     esc = info["name"].replace('"', '\\"')
                     parts += [f"id{i}={aid}", f'name{i}="{esc}"']
                 f.write("    { " + ", ".join(parts) + " },\n")
