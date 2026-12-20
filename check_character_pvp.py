@@ -556,6 +556,8 @@ def print_tooltip(character, region, achievements):
     titles = {key: re.findall(r'"([^"]+)"', table(name))
               for key, name in (("n", "R1Titles"), ("o", "HeroTitles"))}
     icons = {"n": "r1", "o": "horde alliance"}
+    progression = re.findall(r'"([^"]+)"', table("progressionRanks"))
+    season_ranks = {}
     columns = []
     highest = None
     for line in table("PvpRankColumns").splitlines():
@@ -569,8 +571,13 @@ def print_tooltip(character, region, achievements):
         best = None
         for aid, info in achievements.items():
             name = info["name"].lower()
-            if (prefix and prefix in name) or (legacy and name.startswith(legacy)):
-                matches.add(aid)
+            if (prefix and name.startswith(prefix)) or (legacy and name.startswith(legacy)):
+                season = name.partition(":")[2].strip()
+                if key in progression and season:
+                    rank = progression.index(key) + 1
+                    season_ranks[season] = max(season_ranks.get(season, 0), rank)
+                else:
+                    matches.add(aid)
                 best = best or info["name"]
             for title in titles.get(key, ()):
                 if name == title.lower() or name.startswith(title.lower() + ":"):
@@ -586,7 +593,14 @@ def print_tooltip(character, region, achievements):
         if "hidden = true" not in line:
             label = col.get("prefix", col["label"].split(" (")[0]).rstrip(":")
             icon = icons.get(key, label.split()[0].lower())
-            columns.append((label, icon, len(matches)))
+            columns.append((key, label, icon, len(matches)))
+
+    totals = {key: 0 for key in progression}
+    for tier in season_ranks.values():
+        for key in progression[:tier]:
+            totals[key] += 1
+    columns = [(label, icon, count + totals.get(key, 0))
+               for key, label, icon, count in columns]
 
     rank = f"Highest PvP Rank: {highest}" if highest else "No History / Not Seen in Bracket"
     print("\n=== Rated Stats - Achievements (Lua export) ===")
@@ -684,6 +698,7 @@ def main():
         {"type": "exact", "value": "Grand Marshal"},
         # Return to Rated PvP Season Tiers
         {"type": "prefix", "value": "Elite:"},
+        {"type": "prefix", "value": "Strategist:"},
         {"type": "prefix", "value": "Gladiator:"},
         {"type": "prefix", "value": "Legend:"},
         # Special Achievements
