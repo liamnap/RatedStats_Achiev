@@ -268,7 +268,9 @@ local R1Titles = {
     "Prized Warlord", "Prized Marshal", "Prized Legend", "Prized Gladiator",
     "Astral Warlord", "Astral Marshal", "Astral Legend", "Astral Gladiator",
     "Galactic Warlord", "Galactic Marshal", "Galactic Legend", "Galactic Gladiator",
-    "Venomous Warlord", "Venomous Marshal", "Venomous Legend", "Venomous Gladiator"
+    "Venomous Warlord", "Venomous Marshal", "Venomous Legend", "Venomous Gladiator",
+    -- PTR names: verify these are final when Midnight Season 3 launches.
+    "Twilight Warlord", "Twilight Marshal", "Twilight Legend", "Twilight Gladiator"
 }
 
 local HeroTitles = {
