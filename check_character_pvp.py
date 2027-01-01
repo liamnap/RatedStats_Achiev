@@ -747,6 +747,11 @@ def main():
         {"type": "prefix", "value": "Venomous Marshal:"},
         {"type": "prefix", "value": "Venomous Legend:"},
         {"type": "prefix", "value": "Venomous Gladiator:"},
+        # PTR names: verify these are final when Midnight Season 3 launches.
+        {"type": "prefix", "value": "Twilight Warlord:"},
+        {"type": "prefix", "value": "Twilight Marshal:"},
+        {"type": "prefix", "value": "Twilight Legend:"},
+        {"type": "prefix", "value": "Twilight Gladiator:"},
     ]
 
     baseline = {}
